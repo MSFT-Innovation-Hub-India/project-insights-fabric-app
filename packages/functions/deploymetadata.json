@@ -1,0 +1,98 @@
+{
+  "runtime": "TypeScript",
+  "functionsMetadata": [
+    {
+      "name": "getPortfolio",
+      "scriptFile": "src\\function_app.ts",
+      "bindings": [
+        {
+          "name": "req",
+          "type": "httpTrigger",
+          "direction": "in",
+          "authLevel": "anonymous",
+          "methods": [
+            "post"
+          ],
+          "route": "getPortfolio"
+        },
+        {
+          "name": "$return",
+          "type": "http",
+          "direction": "out"
+        },
+        {
+          "name": "__generic_Fabric",
+          "direction": "in",
+          "type": "FabricItem",
+          "alias": "",
+          "audienceType": "Fabric"
+        }
+      ],
+      "fabricProperties": {
+        "fabricMetadataSchemaVersion": "1.0",
+        "fabricFunctionReturnType": "Promise<{ projects: Project[] }>",
+        "fabricFunctionParameters": [
+          {
+            "name": "ctx",
+            "dataType": "RayfinContext<AppSchema, AudienceType.Fabric>",
+            "hasDefaultValue": false
+          }
+        ]
+      },
+      "functionCode": "udf.func(\n  'getPortfolio',\n  async (\n    ctx: RayfinContext<AppSchema, AudienceType.Fabric>,\n  ): Promise<{ projects: Project[] }> => {\n    const token: string = ctx.Tokens.Fabric;\n    const text = await askDataAgent(DATA_AGENT_ENDPOINT, token, PORTFOLIO_QUESTION);\n    return { projects: parseProjects(text) };\n  },\n  [],\n)",
+      "capabilities": []
+    },
+    {
+      "name": "askProjectAgent",
+      "scriptFile": "src\\function_app.ts",
+      "bindings": [
+        {
+          "name": "req",
+          "type": "httpTrigger",
+          "direction": "in",
+          "authLevel": "anonymous",
+          "methods": [
+            "post"
+          ],
+          "route": "askProjectAgent"
+        },
+        {
+          "name": "$return",
+          "type": "http",
+          "direction": "out"
+        },
+        {
+          "name": "__generic_Fabric",
+          "direction": "in",
+          "type": "FabricItem",
+          "alias": "",
+          "audienceType": "Fabric"
+        }
+      ],
+      "fabricProperties": {
+        "fabricMetadataSchemaVersion": "1.0",
+        "fabricFunctionReturnType": "Promise<{ answer: string }>",
+        "fabricFunctionParameters": [
+          {
+            "name": "question",
+            "dataType": "string",
+            "hasDefaultValue": false
+          },
+          {
+            "name": "ctx",
+            "dataType": "RayfinContext<AppSchema, AudienceType.Fabric>",
+            "hasDefaultValue": false
+          }
+        ]
+      },
+      "functionCode": "udf.func(\n  'askProjectAgent',\n  async (\n    question: string,\n    ctx: RayfinContext<AppSchema, AudienceType.Fabric>,\n  ): Promise<{ answer: string }> => {\n    const trimmed = (question ?? '').trim();\n    if (!trimmed) {\n      throw new Error('Please enter a question.');\n    }\n    const token: string = ctx.Tokens.Fabric;\n    const answer = await askDataAgent(\n      DATA_AGENT_ENDPOINT,\n      token,\n      trimmed.slice(0, MAX_QUESTION_LENGTH),\n    );\n    return { answer: answer || 'The agent returned no content for that question.' };\n  },\n  [],\n)",
+      "capabilities": []
+    }
+  ],
+  "packageVersions": {
+    "@microsoft/fabric-user-data-functions": "2.1.0"
+  },
+  "workerCapabilities": [
+    "secrets-endpoint"
+  ]
+}

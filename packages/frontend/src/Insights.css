@@ -1,0 +1,70 @@
+.ins {
+  position: relative;
+  background: linear-gradient(120deg, #0f7a6b 0%, #156b74 55%, #1a5f8a 100%);
+  border-radius: 14px;
+  padding: 18px 22px 16px;
+  margin-bottom: 16px;
+  color: #fff;
+  overflow: hidden;
+  box-shadow: 0 6px 20px rgba(15, 122, 107, 0.22);
+}
+.ins::after {
+  content: '';
+  position: absolute;
+  right: -40px;
+  top: -40px;
+  width: 180px;
+  height: 180px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.12), transparent 70%);
+  pointer-events: none;
+}
+.ins-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: rgba(255, 255, 255, 0.7);
+  margin-bottom: 10px;
+}
+.ins-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-height: 72px;
+  animation: ins-fade 0.5s ease both;
+}
+@keyframes ins-fade {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.ins-icon {
+  flex: 0 0 auto;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.16);
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+.ins-body { min-width: 0; }
+.ins-stat { font-size: 28px; font-weight: 750; line-height: 1.1; letter-spacing: -0.5px; }
+.ins-label { font-size: 14px; font-weight: 600; margin-top: 2px; }
+.ins-detail { font-size: 13px; color: rgba(255, 255, 255, 0.82); margin-top: 3px; }
+.ins-dots {
+  display: flex;
+  gap: 7px;
+  margin-top: 12px;
+  justify-content: center;
+}
+.ins-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.ins-dot.ins-on { background: #fff; width: 22px; border-radius: 4px; }
