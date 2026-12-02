@@ -15,12 +15,20 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@microsoft/rayfin-auth": "^2.0.1",
-    "@microsoft/rayfin-auth-provider-fabric": "^2.0.1",
+    "@microsoft/fabric-datagrid": "5.3.0",
+    "@microsoft/fabric-interaction-manager": "1.2.0",
+    "@microsoft/fabric-slicers": "4.3.0",
+    "@microsoft/fabric-visuals": "5.3.0",
+    "@microsoft/fabric-visuals-core": "5.3.0",
+    "@microsoft/fabric-visuals-extensibility": "5.2.0",
+    "@microsoft/rayfin-auth": "^2.1.0",
+    "@microsoft/rayfin-auth-provider-fabric": "^2.1.0",
     "@microsoft/rayfin-client": "^2.0.1",
+    "@microsoft/rayfin-connector-fabric-semanticmodel": "^2.1.0",
+    "@microsoft/rayfin-connectors": "^2.1.0",
     "@microsoft/rayfin-data": "^2.0.1",
-    "@microsoft/rayfin-functions": "^2.0.1",
-    "@microsoft/rayfin-lib": "^2.0.1",
+    "@microsoft/rayfin-functions": "^2.1.0",
+    "@microsoft/rayfin-lib": "^2.1.0",
     "@rayfin-app/functions": "*",
     "@rayfin-app/shared": "*",
     "@tailwindcss/vite": "^4.3.0",
@@ -35,13 +43,15 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.21.0",
-    "@microsoft/rayfin-local-dev": "^2.0.1",
+    "@microsoft/fabric-app-semantic-model-tools": "1.2.0",
+    "@microsoft/rayfin-local-dev": "^2.1.0",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react-swc": "^4.3.1",
+    "ajv": "^8.20.0",
     "eslint": "^10.4.1",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
@@ -50,7 +60,9 @@
     "rollup-plugin-license": "^3.7.1",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.38.0",
+    "vega-lite": "^6.4.3",
     "vite": "^8.0.16",
-    "vitest": "^4.1.8"
+    "vitest": "^4.1.8",
+    "yaml": "2.9.0"
   }
 }

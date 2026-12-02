@@ -9,10 +9,17 @@ import { RayfinClient, resolveRayfinConfig } from '@microsoft/rayfin-client';
 import { browserSession } from '@microsoft/rayfin-auth';
 import { dataService } from '@microsoft/rayfin-data';
 import { functionsService } from '@microsoft/rayfin-functions';
+import { connectorsService } from '@microsoft/rayfin-connectors';
 import type { AppFunctionsSchema } from '@rayfin-app/functions/types';
 import type { UniversalAppSchema } from '@rayfin-app/shared';
+import {
+  connectorConfigs,
+  connectorRuntimes,
+  type AppConnectorsSchema,
+} from './connectors';
 
 export type AppClient = ReturnType<typeof createClient>;
+
 let _client: Promise<AppClient> | undefined;
 
 export class MissingRayfinConfigError extends Error {
@@ -22,21 +29,7 @@ export class MissingRayfinConfigError extends Error {
   }
 }
 
-/**
- * Resolves and shares the app's configured Rayfin client.
- *
- * Typed by `UniversalAppSchema` and `AppFunctionsSchema`, so `client.data.<Entity>`
- * and `client.functions.<Function>` are both checked against what the app
- * declares. Without the generics those APIs are `any`, and a typo in an entity,
- * field or function name only surfaces at runtime — which the app's
- * `tsc --noCheck` build would never catch.
- *
- * Async because deployment-specific values are resolved at runtime rather than
- * compiled in: a Deployment Pipeline promotes one built artifact from Dev to
- * Prod, so a bundle carrying build-time `VITE_*` values would point the
- * promoted app at the previous stage's backend. The `VITE_*` values are still
- * passed as defaults, which is what local dev runs on.
- */
+/** Returns the app's typed data, auth, functions, and connector client. */
 export async function getRayfinClient(): Promise<AppClient> {
   if (!_client) {
     _client = resolveClient().catch((error) => {
@@ -84,6 +77,10 @@ function createClient(config: {
     services: {
       data: dataService<UniversalAppSchema>(),
       functions: functionsService<AppFunctionsSchema>(),
+      connectors: connectorsService<AppConnectorsSchema>({
+        configs: connectorConfigs,
+        runtime: connectorRuntimes,
+      }),
     },
   });
 }

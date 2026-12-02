@@ -34,3 +34,14 @@ services:
       only: false
   storage:
     enabled: false
+connectors:
+  - name: projectmodel
+    type: fabric-semanticmodel
+    config:
+      workspaceId: 98a9f9d7-8b4d-4ddf-b6ca-cec0708675fd
+      itemId: 44eeb02f-fe76-4728-945f-4836421c3104
+    auth:
+      type: delegated
+    version: "1"
+    operations:
+      - name: executeQuery

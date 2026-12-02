@@ -1,71 +1,100 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
-import { Donut, Gauge, Heatmap, PALETTE, Scatter, type Bubble } from './Charts';
+import { KpiCard, VegaVisual, useCssTheme } from '@microsoft/fabric-visuals';
+import type { VisualizationSpec } from '@microsoft/fabric-visuals';
+import { DataGrid } from '@microsoft/fabric-datagrid';
+import type { ColumnDef, DataTable } from '@microsoft/fabric-visuals-core';
+
 import { Insights } from './Insights';
-import { getRayfinClient } from './lib/rayfin-client';
+import { useSemanticModelQuery } from './hooks/use-semantic-model-query';
+import { PORTFOLIO_DAX, parsePortfolio, type Project } from './queries/portfolio';
 import './Dashboard.css';
 
-type Project = {
-  id: string;
-  name: string;
-  customer: string;
-  industry: string;
-  contractValueUsd: number | null;
-  costVariancePct: number | null;
-  grossMarginPct: number | null;
-  onTime: boolean | null;
-  scheduleDelayDays: number | null;
-  satisfaction: number | null;
-};
+const SCHEMA = 'https://vega.github.io/schema/vega-lite/v6.json';
 
-const money = (v: number | null) =>
-  v == null ? '—' : `$${(v / 1_000_000).toFixed(v >= 1e8 ? 0 : 1)}M`;
-const pct = (v: number | null, sign = false) =>
+// ---- small label formatters (for in-cell text that is not a DataTable column) ----
+const pctText = (v: number | null, sign = false) =>
   v == null ? '—' : `${sign && v > 0 ? '+' : ''}${v.toFixed(1)}%`;
-const num = (v: number | null, d = 1) => (v == null ? '—' : v.toFixed(d));
+const numText = (v: number | null, d = 1) => (v == null ? '—' : v.toFixed(d));
+
+const isIncomplete = (p: Project) =>
+  p.costVariancePct == null || p.grossMarginPct == null || p.satisfaction == null || p.onTime == null;
 const avg = (xs: (number | null)[]) => {
   const vals = xs.filter((x): x is number => x != null);
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 };
-const isIncomplete = (p: Project) =>
-  p.costVariancePct == null || p.grossMarginPct == null || p.satisfaction == null || p.onTime == null;
+const norm = (v: number | null, min: number, max: number): number | null =>
+  v == null ? null : max === min ? 0.5 : (v - min) / (max - min);
+const extent = (xs: number[]): [number, number] =>
+  xs.length ? [Math.min(...xs), Math.max(...xs)] : [0, 1];
 
-function norm(v: number | null, min: number, max: number): number | null {
-  if (v == null) return null;
-  return max === min ? 0.5 : (v - min) / (max - min);
-}
+// ---------- static Vega-Lite specs (theme + formats come from the DataTable) ----------
+const donutSpec: VisualizationSpec = {
+  $schema: SCHEMA,
+  mark: { type: 'arc', innerRadius: 62 },
+  encoding: {
+    theta: { field: 'value', type: 'quantitative' },
+    color: { field: 'industry', type: 'nominal', legend: null },
+    tooltip: [
+      { field: 'industry', type: 'nominal' },
+      { field: 'value', type: 'quantitative' },
+    ],
+  },
+};
 
-function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <div className="d-kpi">
-      <div className="d-kpi-value">{value}</div>
-      <div className="d-kpi-label">{label}</div>
-      {sub && <div className="d-kpi-sub">{sub}</div>}
-    </div>
-  );
-}
+const barSpec: VisualizationSpec = {
+  $schema: SCHEMA,
+  encoding: {
+    y: { field: 'customer', type: 'nominal', sort: '-x', axis: { title: null } },
+    x: { field: 'value', type: 'quantitative', axis: { title: null } },
+  },
+  layer: [
+    { mark: 'bar' },
+    {
+      mark: { type: 'text', style: 'labelHorizontal' },
+      encoding: { text: { field: 'value', type: 'quantitative' } },
+    },
+  ],
+};
+
+const scatterSpec: VisualizationSpec = {
+  $schema: SCHEMA,
+  mark: 'circle',
+  encoding: {
+    x: { field: 'margin', type: 'quantitative', scale: { domainMin: 0 }, axis: { title: 'Gross margin %' } },
+    y: { field: 'satisfaction', type: 'quantitative', scale: { domain: [7, 10] }, axis: { title: 'Satisfaction' } },
+    size: { field: 'value', type: 'quantitative', legend: null },
+    color: {
+      field: 'status',
+      type: 'nominal',
+      scale: { domain: ['On time', 'Delayed', 'N/A'], range: ['#2f9e73', '#c2603a', '#8a9aa6'] },
+      legend: { title: null },
+    },
+    tooltip: [
+      { field: 'customer', type: 'nominal' },
+      { field: 'margin', type: 'quantitative' },
+      { field: 'satisfaction', type: 'quantitative' },
+      { field: 'value', type: 'quantitative' },
+      { field: 'status', type: 'nominal' },
+    ],
+  },
+};
+
+type Row = (string | number | boolean | null)[];
 
 export function Dashboard({ onAsk }: { onAsk?: () => void }) {
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const theme = useCssTheme();
+  const { data, isLoading, error, refetch } = useSemanticModelQuery({
+    connection: 'projectmodel',
+    query: PORTFOLIO_DAX,
+  });
   const [industry, setIndustry] = useState<string>('all');
   const [includeIncomplete, setIncludeIncomplete] = useState<boolean>(true);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const client = await getRayfinClient();
-        const result = await client.functions.getPortfolio.invoke(undefined, { timeoutMs: 240_000 });
-        if (active) setProjects(result.projects);
-      } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : 'Could not load the portfolio.');
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
+  const projects = useMemo<Project[] | null>(() => {
+    if (!data || data.status !== 'success') return null;
+    return parsePortfolio(data.table);
+  }, [data]);
 
   const industries = useMemo(
     () => (projects ? [...new Set(projects.map((p) => p.industry))].sort() : []),
@@ -92,25 +121,59 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
       totalValue,
       avgMargin: avg(filtered.map((p) => p.grossMarginPct)),
       avgSat: avg(filtered.map((p) => p.satisfaction)),
-      onTimeRate: known.length ? (onTime / known.length) * 100 : 0,
+      onTimeFrac: known.length ? onTime / known.length : null,
       onTime,
       delayed: known.length - onTime,
+    };
+  }, [filtered]);
+
+  // heatmap y-axis follows contract-value order (highest first)
+  const heatSpec = useMemo<VisualizationSpec>(() => {
+    const order = [...filtered]
+      .sort((a, b) => (b.contractValueUsd ?? 0) - (a.contractValueUsd ?? 0))
+      .map((p) => p.customer);
+    return {
+      $schema: SCHEMA,
+      encoding: {
+        x: { field: 'metric', type: 'nominal', sort: ['Margin', 'Cost control', 'Satisfaction', 'On-time'], axis: { title: null, orient: 'top', labelAngle: 0 } },
+        y: { field: 'customer', type: 'nominal', sort: order, axis: { title: null } },
+      },
+      layer: [
+        {
+          mark: { type: 'rect', cornerRadius: 4 },
+          encoding: {
+            color: { field: 'score', type: 'quantitative', scale: { scheme: 'redyellowgreen', domain: [0, 1] }, legend: null },
+          },
+        },
+        {
+          mark: { type: 'text', fontWeight: 'bold', fontSize: 11 },
+          encoding: {
+            text: { field: 'label', type: 'nominal' },
+            color: { field: 'textColor', type: 'nominal', scale: null, legend: null },
+          },
+        },
+      ],
     };
   }, [filtered]);
 
   if (error) {
     return (
       <div className="d-state d-error">
-        <p>Couldn’t load the portfolio: {error}</p>
-        {onAsk && (
-          <button className="pi-chip" onClick={onAsk} type="button">
-            Try the Ask tab instead
+        <p>Couldn’t load the portfolio from the semantic model: {error.message}</p>
+        <div className="d-state-actions">
+          <button className="pi-chip" onClick={() => void refetch()} type="button">
+            Retry
           </button>
-        )}
+          {onAsk && (
+            <button className="pi-chip" onClick={onAsk} type="button">
+              Try the Ask tab instead
+            </button>
+          )}
+        </div>
       </div>
     );
   }
-  if (!projects) {
+  if (!projects || isLoading) {
     return (
       <div className="d-state">
         <span className="pi-typing">
@@ -118,50 +181,111 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
           <span></span>
           <span></span>
         </span>
-        <p>Loading the project portfolio from the data lake…</p>
+        <p>Querying the ProjectInsights semantic model…</p>
       </div>
     );
   }
 
   const byValue = [...filtered].sort((a, b) => (b.contractValueUsd ?? 0) - (a.contractValueUsd ?? 0));
-  const maxValue = Math.max(...filtered.map((p) => p.contractValueUsd ?? 0), 1);
-  const maxVar = Math.max(...filtered.map((p) => Math.abs(p.costVariancePct ?? 0)), 1);
 
-  // Donut — portfolio value by industry
+  // ---- derive DataTables for each visual ----
   const industryValue = new Map<string, number>();
-  for (const p of filtered) industryValue.set(p.industry, (industryValue.get(p.industry) ?? 0) + (p.contractValueUsd ?? 0));
-  const donut = [...industryValue.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([label, value], i) => ({ label, value, color: PALETTE[i % PALETTE.length] }));
+  for (const p of filtered)
+    industryValue.set(p.industry, (industryValue.get(p.industry) ?? 0) + (p.contractValueUsd ?? 0));
+  const donutTable: DataTable = {
+    columns: [
+      { name: 'industry', displayName: 'Industry' },
+      { name: 'value', displayName: 'Portfolio value', format: '$#,0' },
+    ] as ColumnDef[],
+    rows: [...industryValue.entries()].sort((a, b) => b[1] - a[1]) as Row[],
+  };
 
-  // Scatter — margin vs satisfaction, size = contract value
-  const scatterPts: Bubble[] = filtered
-    .filter((p) => p.grossMarginPct != null && p.satisfaction != null)
-    .map((p) => ({
-      x: p.grossMarginPct as number,
-      y: p.satisfaction as number,
-      size: p.contractValueUsd ?? 1,
-      color: p.onTime === true ? '#2f9e73' : p.onTime === false ? '#c2603a' : '#8a9aa6',
-      label: p.customer,
-      tip: `${p.customer} — margin ${pct(p.grossMarginPct)}, satisfaction ${num(p.satisfaction)}, ${money(p.contractValueUsd)}, ${p.onTime === true ? 'on time' : p.onTime === false ? 'delayed' : 'n/a'}`,
-    }));
-  const maxMargin = Math.max(...scatterPts.map((p) => p.x), 25);
+  const barTable: DataTable = {
+    columns: [
+      { name: 'customer', displayName: 'Customer' },
+      { name: 'value', displayName: 'Contract value', format: '$#,0' },
+    ] as ColumnDef[],
+    rows: byValue.map((p) => [p.customer, p.contractValueUsd]) as Row[],
+  };
 
-  // Heatmap — performance (higher = better, per column)
-  const marginVals = filtered.map((p) => p.grossMarginPct);
-  const costScore = filtered.map((p) => (p.costVariancePct == null ? null : -p.costVariancePct));
-  const satVals = filtered.map((p) => p.satisfaction);
-  const mM = [Math.min(...marginVals.filter((v): v is number => v != null)), Math.max(...marginVals.filter((v): v is number => v != null))];
-  const mC = [Math.min(...costScore.filter((v): v is number => v != null)), Math.max(...costScore.filter((v): v is number => v != null))];
-  const mS = [Math.min(...satVals.filter((v): v is number => v != null)), Math.max(...satVals.filter((v): v is number => v != null))];
-  const heatRows = byValue.map((p) => p.customer);
-  const heatCols = ['Margin', 'Cost control', 'Satisfaction', 'On-time'];
-  const heatCells = byValue.map((p) => [
-    { t: norm(p.grossMarginPct, mM[0], mM[1]), text: pct(p.grossMarginPct) },
-    { t: norm(p.costVariancePct == null ? null : -p.costVariancePct, mC[0], mC[1]), text: pct(p.costVariancePct, true) },
-    { t: norm(p.satisfaction, mS[0], mS[1]), text: num(p.satisfaction) },
-    { t: p.onTime == null ? null : p.onTime ? 1 : 0, text: p.onTime == null ? '—' : p.onTime ? 'Yes' : 'No' },
-  ]);
+  const scatterTable: DataTable = {
+    columns: [
+      { name: 'customer', displayName: 'Customer' },
+      { name: 'margin', displayName: 'Gross margin', format: '0.0"%"' },
+      { name: 'satisfaction', displayName: 'Satisfaction', format: '0.0' },
+      { name: 'value', displayName: 'Contract value', format: '$#,0' },
+      { name: 'status', displayName: 'Delivery' },
+    ] as ColumnDef[],
+    rows: filtered
+      .filter((p) => p.grossMarginPct != null && p.satisfaction != null)
+      .map((p) => [
+        p.customer,
+        p.grossMarginPct,
+        p.satisfaction,
+        p.contractValueUsd ?? 0,
+        p.onTime === true ? 'On time' : p.onTime === false ? 'Delayed' : 'N/A',
+      ]) as Row[],
+  };
+
+  // heatmap long-format rows, normalized per metric
+  const mM = extent(filtered.map((p) => p.grossMarginPct).filter((v): v is number => v != null));
+  const mC = extent(
+    filtered.map((p) => (p.costVariancePct == null ? null : -p.costVariancePct)).filter((v): v is number => v != null),
+  );
+  const mS = extent(filtered.map((p) => p.satisfaction).filter((v): v is number => v != null));
+  const textColor = (t: number | null) =>
+    t == null ? '#9aa4ac' : t > 0.35 && t < 0.72 ? '#3a3320' : '#ffffff';
+  const heatRows: Row[] = [];
+  for (const p of byValue) {
+    const cells: { metric: string; score: number | null; label: string }[] = [
+      { metric: 'Margin', score: norm(p.grossMarginPct, mM[0], mM[1]), label: pctText(p.grossMarginPct) },
+      {
+        metric: 'Cost control',
+        score: norm(p.costVariancePct == null ? null : -p.costVariancePct, mC[0], mC[1]),
+        label: pctText(p.costVariancePct, true),
+      },
+      { metric: 'Satisfaction', score: norm(p.satisfaction, mS[0], mS[1]), label: numText(p.satisfaction) },
+      {
+        metric: 'On-time',
+        score: p.onTime == null ? null : p.onTime ? 1 : 0,
+        label: p.onTime == null ? '—' : p.onTime ? 'Yes' : 'No',
+      },
+    ];
+    for (const c of cells) heatRows.push([p.customer, c.metric, c.score, c.label, textColor(c.score)]);
+  }
+  const heatTable: DataTable = {
+    columns: [
+      { name: 'customer', displayName: 'Customer' },
+      { name: 'metric', displayName: 'Metric' },
+      { name: 'score', displayName: 'Score' },
+      { name: 'label', displayName: 'Value' },
+      { name: 'textColor', displayName: 'TextColor' },
+    ] as ColumnDef[],
+    rows: heatRows,
+  };
+
+  const gridTable: DataTable = {
+    columns: [
+      { name: 'project', displayName: 'Project' },
+      { name: 'customer', displayName: 'Customer' },
+      { name: 'industry', displayName: 'Industry' },
+      { name: 'value', displayName: 'Value', format: '$#,0' },
+      { name: 'costVar', displayName: 'Cost var.', format: '+0.0"%";-0.0"%";0.0"%"' },
+      { name: 'margin', displayName: 'Margin', format: '0.0"%"' },
+      { name: 'onTime', displayName: 'On time' },
+      { name: 'satisfaction', displayName: 'Satisfaction', format: '0.0' },
+    ] as ColumnDef[],
+    rows: byValue.map((p) => [
+      p.name,
+      p.customer,
+      p.industry,
+      p.contractValueUsd,
+      p.costVariancePct,
+      p.grossMarginPct,
+      p.onTime == null ? '—' : p.onTime ? 'On time' : 'Delayed',
+      p.satisfaction,
+    ]) as Row[],
+  };
 
   return (
     <div className="d-scroll">
@@ -179,7 +303,11 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
             </select>
           </label>
           <label className="d-toggle" title="Projects missing cost, margin, on-time or satisfaction">
-            <input type="checkbox" checked={includeIncomplete} onChange={(e) => setIncludeIncomplete(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={includeIncomplete}
+              onChange={(e) => setIncludeIncomplete(e.target.checked)}
+            />
             <span>
               Include incomplete projects
               {incompleteCount > 0 && <em className="d-count"> ({incompleteCount})</em>}
@@ -196,166 +324,78 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
           </div>
         ) : (
           <>
-            <div className="d-top d-anim">
-              <div className="d-kpis">
-                <Kpi label="Projects" value={String(stats.count)} />
-                <Kpi label="Portfolio value" value={money(stats.totalValue)} />
-                <Kpi label="Avg gross margin" value={pct(stats.avgMargin)} />
-                <Kpi label="Avg satisfaction" value={`${num(stats.avgSat)} / 10`} />
-              </div>
-              <section className="d-panel d-gauge-panel">
-                <Gauge
-                  value={stats.onTimeRate}
-                  label="On-time delivery"
-                  sub={`${stats.onTime} on time · ${stats.delayed} delayed`}
-                />
-              </section>
+            <div className="d-kpis d-anim">
+              <KpiCard
+                theme={theme}
+                header={{ title: 'Projects' }}
+                callout={{ metric: { value: stats.count, format: '#,0' } }}
+              />
+              <KpiCard
+                theme={theme}
+                header={{ title: 'Portfolio value' }}
+                callout={{ metric: { value: stats.totalValue, format: '$#,0', displayUnits: 'compact' } }}
+              />
+              <KpiCard
+                theme={theme}
+                header={{ title: 'Avg gross margin' }}
+                callout={{ metric: { value: stats.avgMargin, format: '0.0"%"' } }}
+              />
+              <KpiCard
+                theme={theme}
+                header={{ title: 'On-time delivery', subtitle: `${stats.onTime} on time · ${stats.delayed} delayed` }}
+                callout={{ metric: { value: stats.onTimeFrac, format: '0%' } }}
+              />
+              <KpiCard
+                theme={theme}
+                header={{ title: 'Avg satisfaction', subtitle: 'out of 10' }}
+                callout={{ metric: { value: stats.avgSat, format: '0.0' } }}
+              />
             </div>
 
             <div className="d-anim">
               <Insights projects={filtered} />
             </div>
 
-            <div className="d-grid d-anim">
-              <section className="d-panel">
-                <h3 className="d-panel-title">Portfolio value by industry</h3>
-                <Donut data={donut} centerTop={money(stats.totalValue)} centerBottom="total value" />
-              </section>
-              <section className="d-panel">
-                <h3 className="d-panel-title">
-                  Margin vs satisfaction <span className="d-sub">(bubble = contract value)</span>
-                </h3>
-                <Scatter
-                  points={scatterPts}
-                  xMin={0}
-                  xMax={Math.ceil(maxMargin / 5) * 5}
-                  yMin={7}
-                  yMax={10}
-                  xLabel="Gross margin %"
-                  yLabel="Satisfaction"
-                />
-                <div className="d-scatter-legend">
-                  <span><i style={{ background: '#2f9e73' }} /> On time</span>
-                  <span><i style={{ background: '#c2603a' }} /> Delayed</span>
-                  <span><i style={{ background: '#8a9aa6' }} /> N/A</span>
-                </div>
-              </section>
+            <div className="d-grid2 d-anim">
+              <VegaVisual
+                spec={donutSpec}
+                data={donutTable}
+                theme={theme}
+                header={{ title: 'Portfolio value by industry' }}
+                containerRootClassName="d-vis"
+              />
+              <VegaVisual
+                spec={scatterSpec}
+                data={scatterTable}
+                theme={theme}
+                header={{ title: 'Margin vs satisfaction', subtitle: 'bubble = contract value' }}
+                containerRootClassName="d-vis"
+              />
             </div>
 
-            <section className="d-panel d-anim">
-              <h3 className="d-panel-title">
-                Performance heatmap <span className="d-sub">(green = stronger, red = weaker, per column)</span>
-              </h3>
-              <Heatmap rows={heatRows} cols={heatCols} cells={heatCells} />
-            </section>
+            <VegaVisual
+              spec={heatSpec}
+              data={heatTable}
+              theme={theme}
+              header={{ title: 'Performance heatmap', subtitle: 'green = stronger, red = weaker (per metric)' }}
+              containerRootClassName="d-vis-tall d-anim"
+            />
 
-            <div className="d-grid d-anim">
-              <section className="d-panel">
-                <h3 className="d-panel-title">Contract value by project</h3>
-                <div className="d-bars">
-                  {byValue.map((p) => (
-                    <div className="d-bar-row" key={p.id}>
-                      <span className="d-bar-label" title={p.name}>
-                        {p.customer}
-                      </span>
-                      <span className="d-bar-track">
-                        <span
-                          className="d-bar-fill"
-                          style={{
-                            width: `${Math.max(2, ((p.contractValueUsd ?? 0) / maxValue) * 100)}%`,
-                            background: 'linear-gradient(90deg,#0f7a6b,#3bb9a3)',
-                          }}
-                        />
-                      </span>
-                      <span className="d-bar-value">{money(p.contractValueUsd)}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
+            <VegaVisual
+              spec={barSpec}
+              data={barTable}
+              theme={theme}
+              header={{ title: 'Contract value by project' }}
+              containerRootClassName="d-vis-tall d-anim"
+            />
 
-              <section className="d-panel">
-                <h3 className="d-panel-title">
-                  Cost variance vs budget <span className="d-sub">(left = under, right = over)</span>
-                </h3>
-                <div className="d-div">
-                  {byValue.map((p) => {
-                    const v = p.costVariancePct;
-                    const half = v == null ? 0 : (Math.abs(v) / maxVar) * 48;
-                    return (
-                      <div className="d-div-row" key={p.id}>
-                        <span className="d-bar-label" title={p.name}>
-                          {p.customer}
-                        </span>
-                        <span className="d-div-track">
-                          <span className="d-div-center" />
-                          {v != null && (
-                            <span
-                              className="d-div-fill"
-                              style={{
-                                left: v < 0 ? `${50 - half}%` : '50%',
-                                width: `${half}%`,
-                                background: v < 0 ? '#2f9e73' : '#c2603a',
-                              }}
-                            />
-                          )}
-                        </span>
-                        <span className="d-bar-value">{pct(v, true)}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
+            <div className="d-grid-h d-anim">
+              <DataGrid data={gridTable} theme={theme} header={{ title: 'All projects' }} />
             </div>
-
-            <section className="d-panel d-anim">
-              <h3 className="d-panel-title">All projects</h3>
-              <div className="d-table-wrap">
-                <table className="d-table">
-                  <thead>
-                    <tr>
-                      <th>Project</th>
-                      <th>Customer</th>
-                      <th>Industry</th>
-                      <th className="d-r">Value</th>
-                      <th className="d-r">Cost var.</th>
-                      <th className="d-r">Margin</th>
-                      <th className="d-c">On time</th>
-                      <th className="d-r">Sat.</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {byValue.map((p) => (
-                      <tr key={p.id} className={isIncomplete(p) ? 'd-incomplete' : undefined}>
-                        <td className="d-strong">
-                          {p.name}
-                          {isIncomplete(p) && <span className="d-tag">partial</span>}
-                        </td>
-                        <td>{p.customer}</td>
-                        <td className="d-muted">{p.industry}</td>
-                        <td className="d-r">{money(p.contractValueUsd)}</td>
-                        <td className="d-r" style={{ color: (p.costVariancePct ?? 0) > 0 ? '#c2603a' : '#2f9e73' }}>
-                          {pct(p.costVariancePct, true)}
-                        </td>
-                        <td className="d-r">{pct(p.grossMarginPct)}</td>
-                        <td className="d-c">
-                          {p.onTime == null ? (
-                            <span className="d-muted">—</span>
-                          ) : p.onTime ? (
-                            <span className="d-pill d-ok">On time</span>
-                          ) : (
-                            <span className="d-pill d-late">Delayed</span>
-                          )}
-                        </td>
-                        <td className="d-r">{num(p.satisfaction, 1)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
 
             <p className="pi-hint">
-              Live from the ProjectKnowledgeMine data agent over the project data lake. Read-only — no data is modified.
+              Live from the <strong>ProjectInsights semantic model</strong> (Direct Lake over the project data lake),
+              rendered with Fabric Apps visual components. Read-only — no data is modified.
             </p>
           </>
         )}
