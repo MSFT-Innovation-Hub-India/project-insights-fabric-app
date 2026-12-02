@@ -62,11 +62,21 @@ const PORTFOLIO_QUESTION =
 ```
 
 `parseProjects()` is defensive — it slices from the first `[` to the last `]`, validates the
-array, and coerces each field (`num`/`str`/`bool`, `null` when missing). This keeps the whole
-app on **one proven path** (app → function → agent → lakehouse) with **no second connection
-type**, and the frontend still gets fully typed rows. If you later want raw aggregates, swap the
-agent call for a `ctx.Tokens.Sql` connection to the SQL analytics endpoint — same Function
-shape.
+array, and coerces each field (`num`/`str`/`bool`, `null` when missing).
+
+**Important — a data agent is not a rows API.** We get "data" by asking the agent's LLM to
+*answer in JSON*: it runs NL→SQL over the lakehouse, then formats the result as the JSON array we
+requested, which the function parses into typed rows. So this is an LLM returning JSON, not a
+deterministic query — expect occasional non-determinism (an incomplete row can be dropped unless
+the prompt pins it down) and ~20–30s latency. It keeps the whole app on **one proven path**
+(app → function → agent → lakehouse) with **no second connection type**. For fast, deterministic
+chart data in production, swap the agent call for a direct read of the SQL analytics endpoint via
+`ctx.Tokens.Sql` — same function shape.
+
+**Why not the Fabric Apps data-app-template visual components?** Those bind to a **semantic
+model** and its query model. This workspace had no semantic model set up, so — rather than build
+one — the app reads from the already-running **data agent** as above and renders custom SVG
+charts ([`Charts.tsx`](../packages/frontend/src/Charts.tsx)).
 
 ---
 
