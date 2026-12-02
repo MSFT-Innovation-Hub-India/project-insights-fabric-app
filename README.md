@@ -1,12 +1,13 @@
 # Project Insights — a Microsoft Fabric App (sample)
 
 A small, data‑native web app built with **Microsoft Fabric Apps** (the *Rayfin* framework).
-It turns data that **already lives in Fabric** — a OneLake **lakehouse / warehouse** and a
-**data agent** — into an interactive UI that real users can open and use. No separate app
-platform, no separate database, no separate identity system.
+It turns data that **already lives in Fabric** — a OneLake **lakehouse**, a **semantic model**
+over it, and a **data agent** — into an interactive UI that real users can open and use. No
+separate app platform, no separate database, no separate identity system.
 
-It is deliberately **multi‑purpose**: part analytics dashboard, part natural‑language Q&A,
-and a starting point that can grow into a full transactional application — all inside Fabric.
+It is deliberately **multi‑purpose**: part analytics dashboard (deterministic queries against a
+**semantic model**), part natural‑language Q&A (a **data agent**), and a starting point that can
+grow into a full transactional application — all inside Fabric.
 
 > See [`docs/CODE_WALKTHROUGH.md`](docs/CODE_WALKTHROUGH.md) for a short tour of the key code
 > and the design decisions behind it.
@@ -17,21 +18,27 @@ and a starting point that can grow into a full transactional application — all
 
 An engineering firm keeps its **past‑project portfolio** in a Fabric lakehouse
 (`projectdatalake`): customers, industries, contract values, cost variance, margins,
-schedule performance and client satisfaction. A Fabric **data agent**
-(`ProjectKnowledgeMine`) already sits on top of that data and answers natural‑language
-questions (NL→SQL) — it's the same agent available in Fabric's chat experience.
+schedule performance and client satisfaction. Two Fabric artifacts sit on top of that data:
+a **semantic model** (`ProjectInsightsSemanticModel`, **Direct Lake**) carrying the star‑schema
+**relationships** and **KPI measures** the dashboard needs, and a **data agent**
+(`ProjectKnowledgeMine`) that answers natural‑language questions (NL→SQL) — the same agent
+available in Fabric's chat experience.
 
-**This app gives that data a purpose‑built front end:**
+**This app gives that data a purpose‑built front end, using each source for what it's best at:**
 
-- **Overview** — KPIs, a radial gauge, a donut, a margin‑vs‑satisfaction bubble chart, a
-  performance heatmap, value/variance bars, a rotating *Key insights* strip, and a filterable
-  project table. Everything recomputes from **Industry** and **completeness** filters.
-- **Ask** — a chat tab backed by the **same** `ProjectKnowledgeMine` data agent for free‑form
-  questions.
+- **Overview** — KPI cards, a donut, a margin‑vs‑satisfaction bubble chart, a performance
+  heatmap, contract‑value bars, a rotating *Key insights* strip, and a filterable project table.
+  It loads from the **semantic model** with **one deterministic DAX query** and renders with the
+  **Fabric Apps template visual components** (`KpiCard`, `VegaVisual`, `DataGrid`) — so the charts
+  are **data‑bound** (hover tooltips, number formatting, interaction), not static pictures.
+  Everything recomputes client‑side from the **Industry** and **completeness** filters.
+- **Ask** — a chat tab backed by the `ProjectKnowledgeMine` **data agent** for free‑form
+  questions, where a fixed query can't be written ahead of time.
 
-Every number is fetched **live** from the lakehouse through the data agent on each load.
-The app is strictly **read‑only** against existing Fabric artifacts — it never modifies the
-lakehouse, the warehouse, or the agent.
+The Overview's numbers come **straight from the semantic model** (no LLM in the data path); the
+Ask tab's answers come from the **agent**. Both read **live** from Fabric on each request. The
+app is strictly **read‑only** against existing Fabric artifacts — it never modifies the lakehouse,
+the warehouse, the semantic model's data, or the agent.
 
 ---
 
@@ -67,13 +74,15 @@ flowchart TB
 
   subgraph app["Fabric App &mdash; project-insights-fabricapp (hosted on Fabric capacity)"]
     direction TB
-    ui["<b>Frontend UI</b><br/>React 19 · Vite · Tailwind · hand-rolled SVG charts<br/>Overview dashboard · Key insights · Ask"]
+    ui["<b>Frontend UI</b><br/>React 19 · Vite · Tailwind<br/>Fabric Apps template visuals (KpiCard · VegaVisual · DataGrid)<br/>Overview dashboard · Key insights · Ask"]
     authsvc["<b>App auth</b> (Rayfin)<br/>Fabric sign-in via Entra token exchange"]
-    fns["<b>Server Functions</b><br/>TypeScript · Fabric User Data Functions runtime<br/>getPortfolio() · askProjectAgent()"]
+    conn["<b>Semantic-model connector</b> (Rayfin)<br/>fabric-semanticmodel · <b>delegated</b> (signed-in user)<br/>client-side runtime · DAX"]
+    fns["<b>Server Functions</b><br/>TypeScript · Fabric User Data Functions runtime<br/>askProjectAgent()"]
   end
 
   subgraph fabric["Microsoft Fabric &mdash; existing investment (OneLake)"]
     direction TB
+    model["<b>ProjectInsightsSemanticModel</b><br/>Direct Lake · relationships + KPI measures"]
     agent["<b>ProjectKnowledgeMine</b><br/>Data Agent · NL&rarr;SQL (same agent as the chat experience)"]
     sqlep["SQL analytics endpoint (T-SQL)"]
     lake[("projectdatalake<br/>Lakehouse / OneLake")]
@@ -83,28 +92,35 @@ flowchart TB
   user -->|"sign in"| authsvc
   authsvc -. "validates & exchanges token" .-> entra
   user --> ui
-  ui -->|"typed Rayfin client<br/>functions.*.invoke()"| fns
+  ui -->|"<b>Overview</b>: useSemanticModelQuery<br/>DAX (executeQueries)"| conn
+  conn -->|"delegated user token"| model
+  model -->|"Direct Lake"| lake
+  ui -->|"<b>Ask</b>: functions.askProjectAgent.invoke()"| fns
   fns -->|"MCP (streamable HTTP)<br/>ctx.Tokens.Fabric &mdash; app identity"| agent
   agent -->|"generated T-SQL"| sqlep
   sqlep --> lake
-  agent -. "(could also query)" .-> wh
   fns -. "(extend: transactions)" .-> wh
 ```
+
+**The two data paths:** the **Overview** queries the **semantic model** directly from the browser
+with one **DAX** round‑trip (deterministic, no model inference) via a **delegated** connector; the
+**Ask** tab routes through a **server Function** to the **data agent** (app identity, over MCP).
 
 **What each component is, under the hood:**
 
 | Component | Tech stack | Role |
 |---|---|---|
-| **Frontend UI** | React 19, Vite, Tailwind, dependency‑free SVG charts | The screens users see; served as **Static Content** by Fabric (access = *protected*). |
-| **Rayfin client** | `@microsoft/rayfin-client` + `functionsService<AppFunctionsSchema>` | Type‑safe calls from the browser to server Functions (`client.functions.getPortfolio.invoke()`). |
-| **Server Functions** | TypeScript on the **Fabric User Data Functions** runtime (`@microsoft/fabric-user-data-functions`) | Trusted server logic. Keeps tokens off the browser. Runs as the **app identity** (`auth.type: application`). |
-| **Data access token** | `ctx.Tokens.Fabric` (Fabric REST API audience) | Minted server‑side for the app identity; used to call the agent. |
-| **Data agent** | `ProjectKnowledgeMine` — Fabric Data Agent, called over **MCP** (streamable HTTP) at `…/v1/mcp/workspaces/{ws}/dataagents/{id}/agent` | Translates questions to **T‑SQL** over the lakehouse (NL→SQL). |
+| **Frontend UI** | React 19, Vite, Tailwind, **Fabric Apps template visuals** (`@microsoft/fabric-visuals`, `@microsoft/fabric-datagrid`) | The screens users see; served as **Static Content** by Fabric (access = *protected*). Charts are **data‑bound components**, not hand‑rolled SVG. |
+| **Semantic‑model connector** | `projectmodel` — `fabric-semanticmodel` (Rayfin connector), **delegated** auth, client‑side runtime; `useSemanticModelQuery` hook | The **Overview's** data path: the browser runs one **DAX** query (`executeQueries`) against the model as the **signed‑in user**. Deterministic, no LLM. |
+| **Semantic model** | `ProjectInsightsSemanticModel` — **Direct Lake** over `projectdatalake`, with star‑schema **relationships** + **KPI measures** | The analytical model the dashboard queries. Reads the lakehouse live; stores no copy of the data. |
+| **Rayfin client** | `@microsoft/rayfin-client` (`connectorsService` + `functionsService<AppFunctionsSchema>`) | Type‑safe access from the browser to **both** the connector (`useSemanticModelQuery`) and server Functions (`client.functions.*.invoke()`). |
+| **Server Functions** | TypeScript on the **Fabric User Data Functions** runtime (`@microsoft/fabric-user-data-functions`) | The **Ask** tab's path. `askProjectAgent()` runs as the **app identity** (`auth.type: application`), using `ctx.Tokens.Fabric` server‑side so the agent token never reaches the browser. |
+| **Data agent** | `ProjectKnowledgeMine` — Fabric Data Agent, called over **MCP** (streamable HTTP) at `…/v1/mcp/workspaces/{ws}/dataagents/{id}/agent` | Translates free‑form questions to **T‑SQL** over the lakehouse (NL→SQL) for the Ask tab. |
 | **Data** | OneLake **lakehouse** (`projectdatalake`) + its **SQL analytics endpoint**; optionally a **Warehouse / Fabric SQL DB** | The source of truth; stays read‑only in this sample. |
 
 The deploy creates, **under the app item**, a `Static Content` artifact and the `Functions`
-artifact. This sample sets `data = false`, so **no SQL database is provisioned** — add it later
-if you need app‑owned storage.
+artifact, and registers the `projectmodel` **connector**. This sample sets `data = false`, so
+**no SQL database is provisioned** — add it later if you need app‑owned storage.
 
 ---
 
@@ -116,10 +132,13 @@ or separate IdP**.
 
 - **Users** sign in with their Entra account (the app is *private*; `assetAccess: protected`).
 - The Rayfin auth layer performs an **Entra token exchange** (`externalEntraExchange: true`) to
-  get a **Fabric‑scoped** token the app backend understands.
-- **Server Functions** call the data agent as the **app identity** (the app item's owner),
-  using `ctx.Tokens.Fabric`. That identity must have access to the agent/data — which it does,
-  because the owner already works in the workspace.
+  get **Fabric‑scoped** tokens the app understands.
+- The **Overview** queries the semantic model with the **signed‑in user's** token — the
+  `projectmodel` connector uses `auth.type: delegated`. The dashboard therefore sees exactly the
+  data that user is permitted to see.
+- The **Ask** tab's **Server Functions** call the data agent as the **app identity** (the app
+  item's owner), using `ctx.Tokens.Fabric` — the agent token stays server‑side. That identity
+  already has access to the agent/data because the owner works in the workspace.
 
 So "Fabric authentication is required" means **Entra, plus Fabric's token exchange on top** —
 not another credential for your users to manage.
@@ -143,24 +162,31 @@ not another credential for your users to manage.
 npx -y @microsoft/create-rayfin@latest --project-name project-insights-fabricapp --template blankapp
 cd project-insights-fabricapp
 
-# 2. Add the server-functions capability (wires the typed client + build order)
-npm run pack:add -- functions
+# 2. Add the capabilities this app uses
+npm run pack:add -- functions      # server Functions  (Ask tab -> data agent)
+npm run pack:add -- connectors     # bind an existing Power BI / Fabric semantic model
+npm run pack:add -- visuals        # the Fabric Apps template visual components
 
-# 3. Author:
-#    - packages/functions/src/function_app.ts  -> getPortfolio(), askProjectAgent()
-#      (call the data agent via ctx.Tokens.Fabric + the MCP transport helper)
-#    - packages/frontend/src/*                 -> the React UI that invokes those functions
+# 3. Bind the semantic model as a connector (delegated auth)
+npx rayfin connector add --type fabric-semanticmodel --name projectModel \
+  --workspace-id <ws> --item-id <semantic-model-item-id>
 
-# 4. Validate the generated function contract and build everything
+# 4. Author:
+#    - packages/frontend/src/queries/portfolio.ts  -> the DAX query + typed row parser
+#    - packages/frontend/src/Dashboard.tsx          -> KpiCard / VegaVisual / DataGrid bound to it
+#    - packages/functions/src/function_app.ts       -> askProjectAgent() (MCP to the data agent)
+#    - packages/frontend/src/Chat.tsx               -> the Ask tab that invokes it
+
+# 5. Validate the generated function contract and build everything
 npm run validate:functions
 npm run build:fabric
 
-# 5. Run locally (frontend dev server + local Functions host)
+# 6. Run locally (frontend dev server + local Functions host)
 npm run dev          # open http://localhost:5173
 
-# 6. Deploy to Fabric
+# 7. Deploy to Fabric
 npx rayfin login                                     # one-time browser sign-in (Entra)
-npx rayfin up --workspace-id <your-workspace-id>     # creates the app, static content & functions
+npx rayfin up --workspace-id <your-workspace-id>     # creates the app, static content, functions & connector
 ```
 
 After a successful deploy the CLI prints the **hosting URL** (`https://<name>.webapp.fabricapps.net`)
@@ -204,15 +230,22 @@ foundation**, without bringing yet another stack.
 
 ```
 packages/
-  frontend/        React UI (Overview dashboard, Insights carousel, Ask chat, charts)
-  functions/       Server Functions: getPortfolio(), askProjectAgent() + MCP transport
+  frontend/        React UI — Overview dashboard (template visuals), Insights carousel, Ask chat
+    src/queries/   portfolio.ts — the DAX query + typed row parser for the dashboard
+    src/hooks/     useSemanticModelQuery + query-factory helpers (connector -> DataTable)
+    src/lib/       connectors.ts (generated), to-data-table, rayfin-client
+  functions/       Server Functions: askProjectAgent() + MCP transport
+                   (getPortfolio() remains as the earlier agent-based dashboard path, now unused)
   data/ shared/    (data model + shared contracts — data model unused in this read-only sample)
-rayfin/            rayfin.yml (services: auth, staticHosting, functions) + CLI state
+rayfin/            rayfin.yml (services + the projectmodel connector) + connectors/ + CLI state
 docs/              CODE_WALKTHROUGH.md — key code & design notes
-.agents/skills/    Rayfin build guidance, incl. the fabric-data-agent MCP recipe
+.agents/skills/    Rayfin build guidance (connectors, visuals, dax-authoring, fabric-data-agent…)
 ```
 
 ## Guardrail
 
-This sample is **read‑only** against existing Fabric artifacts. The functions only *query* the
-`ProjectKnowledgeMine` agent; nothing modifies the lakehouse, the warehouse, or the agent.
+This sample is **read‑only** against existing Fabric artifacts. The Overview runs only **read**
+DAX (`executeQuery`) against the semantic model, and the functions only *query* the
+`ProjectKnowledgeMine` agent; nothing modifies the lakehouse, the warehouse, the semantic model's
+data, or the agent. (Standing the model up did add **relationships and measures** to it — a
+modeling layer over the lake, which keeps no copy of the source rows.)
