@@ -149,7 +149,17 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
           mark: { type: 'text', fontWeight: 'bold', fontSize: 11 },
           encoding: {
             text: { field: 'label', type: 'nominal' },
-            color: { field: 'textColor', type: 'nominal', scale: null, legend: null },
+            // Literal per-cell text color for legibility: grey on empty cells,
+            // dark ink on the bright yellow-green mid-range, white elsewhere.
+            // (Driven by a condition on `score` rather than a `scale: null`
+            // color field, which crashes vega-lite 6's data assembler.)
+            color: {
+              condition: [
+                { test: 'datum.score == null', value: '#9aa4ac' },
+                { test: 'datum.score > 0.35 && datum.score < 0.72', value: '#3a3320' },
+              ],
+              value: '#ffffff',
+            },
           },
         },
       ],
@@ -233,8 +243,6 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
     filtered.map((p) => (p.costVariancePct == null ? null : -p.costVariancePct)).filter((v): v is number => v != null),
   );
   const mS = extent(filtered.map((p) => p.satisfaction).filter((v): v is number => v != null));
-  const textColor = (t: number | null) =>
-    t == null ? '#9aa4ac' : t > 0.35 && t < 0.72 ? '#3a3320' : '#ffffff';
   const heatRows: Row[] = [];
   for (const p of byValue) {
     const cells: { metric: string; score: number | null; label: string }[] = [
@@ -251,7 +259,7 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
         label: p.onTime == null ? '—' : p.onTime ? 'Yes' : 'No',
       },
     ];
-    for (const c of cells) heatRows.push([p.customer, c.metric, c.score, c.label, textColor(c.score)]);
+    for (const c of cells) heatRows.push([p.customer, c.metric, c.score, c.label]);
   }
   const heatTable: DataTable = {
     columns: [
@@ -259,7 +267,6 @@ export function Dashboard({ onAsk }: { onAsk?: () => void }) {
       { name: 'metric', displayName: 'Metric' },
       { name: 'score', displayName: 'Score' },
       { name: 'label', displayName: 'Value' },
-      { name: 'textColor', displayName: 'TextColor' },
     ] as ColumnDef[],
     rows: heatRows,
   };
