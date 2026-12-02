@@ -198,3 +198,12 @@
   transition: transform 0.12s ease;
 }
 .c-heat-cell:hover { transform: scale(1.04); }
+
+/* ---- template-visual layout (KpiCard / VegaVisual / DataGrid self-frame) ---- */
+.d-kpis { align-items: stretch; }
+.d-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+@media (max-width: 760px) { .d-grid2 { grid-template-columns: 1fr; } }
+.d-vis { height: 320px; }
+.d-vis-tall { height: 360px; margin-bottom: 16px; }
+.d-grid-h { height: 440px; margin-bottom: 16px; }
+.d-state-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }

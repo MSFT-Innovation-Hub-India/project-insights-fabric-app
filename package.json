@@ -32,7 +32,11 @@
     "test:template": "node scripts/run-template-tests.mjs",
     "rayfin:up": "rayfin up",
     "functions:build": "npm run -w @rayfin-app/functions build",
-    "validate:functions": "npm run -w @rayfin-app/shared build && node scripts/validate-functions.mjs"
+    "validate:functions": "npm run -w @rayfin-app/shared build && node scripts/validate-functions.mjs",
+    "schema:sql": "fabric-app-semantic-model-tools query-schema",
+    "schema:refresh": "fabric-app-semantic-model-tools query-schema --refresh",
+    "validate:visual": "node scripts/validate-visual.mjs",
+    "validate:visual:preview": "node scripts/validate-visual.mjs --allow-incomplete"
   },
   "devDependencies": {
     "@microsoft/rayfin-cli": "^2.0.1",
@@ -45,6 +49,9 @@
     "typecheck": "tsc -b"
   },
   "rayfinPacks": [
-    "functions"
+    "analytics",
+    "connectors",
+    "functions",
+    "visuals"
   ]
 }

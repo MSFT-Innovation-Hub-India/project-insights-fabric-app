@@ -15,7 +15,7 @@ export function ProjectInsights() {
         <div className="pi-logo">P</div>
         <div className="pi-titles">
           <h1>Project Insights</h1>
-          <p>Portfolio analytics · powered by the ProjectKnowledgeMine data agent</p>
+          <p>Portfolio analytics · Fabric semantic model + ProjectKnowledgeMine data agent</p>
         </div>
         <nav className="pi-tabs">
           <button

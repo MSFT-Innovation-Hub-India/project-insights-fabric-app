@@ -3,13 +3,102 @@
 A short tour of the parts that matter, and the decisions behind them. The whole app is
 ~a dozen files; this focuses on the handful that carry the design.
 
+The app has **two data paths**, each using the Fabric source it's best suited to:
+
+- **Overview** → a **semantic model** queried with **DAX**, rendered by Fabric Apps template
+  visuals. Deterministic, fast, no model inference in the data path.
+- **Ask** → the **ProjectKnowledgeMine data agent**, reached through a server Function over MCP.
+  Open‑ended natural language, where no fixed query can be written ahead of time.
+
 ---
 
-## 1. The heart: calling a Fabric data agent from a server Function
+## 1. The heart: a chart‑ready dashboard from one DAX query
 
-The single most important pattern in this app. A **server Function** mints a Fabric token for
-the **app identity** and talks to the published data agent over **MCP** — the access token
-never reaches the browser.
+The Overview binds the **Fabric Apps template visual components** to a **semantic model**
+(`ProjectInsightsSemanticModel`, **Direct Lake** over `projectdatalake`). One project‑grain DAX
+query feeds every visual on the page:
+
+```ts
+// packages/frontend/src/queries/portfolio.ts
+export const PORTFOLIO_DAX = `
+EVALUATE
+SUMMARIZECOLUMNS(
+    dim_projects[project_id],
+    dim_projects[project_name],
+    dim_customers[customer_name],
+    dim_customers[industry],
+    dim_projects[on_time],
+    "ContractValue",    SUM(fact_project_financials[contracted_value_usd]),
+    "CostVariancePct",  AVERAGE(fact_project_financials[cost_variance_pct]),
+    "GrossMarginPct",   AVERAGE(fact_project_financials[final_gross_margin_pct]),
+    "Satisfaction",     AVERAGE(dim_projects[client_satisfaction_score]),
+    "ScheduleSlipWeeks", MAX(fact_project_milestones[schedule_variance_weeks])
+)
+ORDER BY [ContractValue] DESC`.trim();
+```
+
+**Why this shape matters:**
+
+- The **relationships** added to the model (dim→fact, single‑direction) let a single
+  `SUMMARIZECOLUMNS` pull customer/industry (`dim_customers`) alongside financial measures
+  (`fact_project_financials`) and schedule slip (`fact_project_milestones`), grouped per project.
+  One round‑trip, not one query per table.
+- It is **deterministic**: same query, same rows, every time — the data path contains **no LLM**.
+- `parsePortfolio()` maps the raw result (keyed by exact column names like `[ContractValue]` and
+  `dim_projects[project_id]`) into typed `Project` records, coercing each field and turning
+  schedule‑slip **weeks** into **days**.
+
+The query runs from the browser through the **`projectmodel` connector**:
+
+```ts
+// packages/frontend/src/Dashboard.tsx
+const { data, isLoading, error, refetch } = useSemanticModelQuery({
+  connection: 'projectmodel',
+  query: PORTFOLIO_DAX,
+});
+```
+
+---
+
+## 2. The visuals: data‑bound template components, not hand‑rolled SVG
+
+Every chart is a **Fabric Apps template visual** fed a `DataTable` derived from the DAX rows —
+there is no charting library and no bespoke SVG:
+
+- **`KpiCard`** × 5 — projects, portfolio value (compact units), avg gross margin, on‑time
+  delivery %, avg satisfaction.
+- **`VegaVisual`** — a donut (value by industry), a margin‑vs‑satisfaction **bubble** scatter
+  (colour = on‑time / delayed / N/A), a **performance heatmap** (`rect` + `text`, red→amber→green
+  per metric, rows ordered by contract value), and a contract‑value **bar** chart.
+- **`DataGrid`** — the sortable *All projects* table.
+
+Because the components are **data‑bound**, the hover tooltips, number formatting (Power BI format
+strings like `$#,0` and `0.0"%"`), and interaction come **for free** — the chart knows the rows it
+is drawing, rather than being a static picture of them.
+
+**Everything is derived client‑side from the one query.** The **Industry** and **Include
+incomplete** filters produce a `filtered` array via `useMemo`; the KPIs, each visual's `DataTable`,
+and the *Key insights* carousel (`Insights.tsx`) all recompute from it.
+
+> **Heatmap gotcha (vega‑lite 6):** the text layer colours its labels for legibility. Doing that
+> with a `textColor` field + `scale: null` injects a *null transform* into vega‑lite's data
+> assembler and throws `Cannot read properties of null (reading 'type')`. Drive the colour with a
+> **`condition`** over the cell's `score` instead (grey on empty cells, dark ink on the bright
+> mid‑range, white elsewhere) — same result, and the spec compiles.
+
+> **Why this over the data agent for the dashboard?** The earlier version asked the agent for a
+> JSON array and parsed it — an LLM returning JSON, so expect non‑determinism and ~20–30s latency.
+> A fixed dashboard has a **known** set of metrics, which is exactly what a semantic model + DAX is
+> for: deterministic, fast, and interactive. (`getPortfolio()` in `function_app.ts` and
+> `Charts.tsx` remain as that earlier approach, now unused.)
+
+---
+
+## 3. The Ask tab: calling a Fabric data agent from a server Function
+
+Free‑form questions can't be pre‑written as DAX, so the **Ask** tab keeps the agent. A **server
+Function** mints a Fabric token for the **app identity** and talks to the published data agent
+over **MCP** — the access token never reaches the browser:
 
 ```ts
 // packages/functions/src/function_app.ts
@@ -29,91 +118,32 @@ udf.func(
 
 **Why this shape matters:**
 
-- The **audience is declared on the context type** (`AudienceType.Fabric`) — that's what
-  registers the connection at deploy time. Reading an audience you didn't declare is a compile
-  error. (`ctx.getToken(...)` is the deprecated predecessor.)
-- `ctx.Tokens.Fabric` is the **Fabric REST API** audience — exactly what the data agent's MCP
-  endpoint accepts. Managed identity isn't supported for data‑agent auth; the **app identity
-  (the app owner)** is, and it already has access to the agent.
-- The endpoint is the **published** agent's MCP URL:
-  `https://api.fabric.microsoft.com/v1/mcp/workspaces/{ws}/dataagents/{id}/agent`.
+- The **audience is declared on the context type** (`AudienceType.Fabric`) — that registers the
+  connection at deploy time. Reading an audience you didn't declare is a compile error.
+- `ctx.Tokens.Fabric` is the **Fabric REST API** audience — what the data agent's MCP endpoint
+  accepts. Managed identity isn't supported for data‑agent auth; the **app identity (the app
+  owner)** is, and it already has access to the agent.
+- The MCP exchange lives in **`packages/functions/src/mcp-transport.ts`** — a small streamable‑HTTP
+  helper (`initialize → notifications/initialized → tools/list → tools/call`) that tolerates both
+  JSON and SSE replies and **discovers** the tool name and its question argument rather than
+  hard‑coding them. (Adapted from the Rayfin `fabric-data-agent` skill in `.agents/skills/`.)
 
-The MCP exchange itself lives in **`packages/functions/src/mcp-transport.ts`** — a small
-streamable‑HTTP helper that runs `initialize → notifications/initialized → tools/list →
-tools/call`, tolerates both JSON and SSE replies, treats `Mcp-Session-Id` as optional, and
-**discovers the tool name and its question argument** rather than hard‑coding them. (This is
-adapted from the Rayfin `fabric-data-agent` skill shipped in `.agents/skills/` — the
-template‑blessed recipe for this exact scenario.)
+Note the **two auth modes**: the dashboard connector runs as the **signed‑in user** (delegated),
+while the Ask function runs as the **app identity** (application) — see the README's auth section.
 
 ---
 
-## 2. The clever bit: a chart‑ready `getPortfolio()`
+## 4. End‑to‑end type safety
 
-A chat answer is prose; a dashboard needs **rows**. Instead of opening a direct SQL connection,
-`getPortfolio()` asks the **same agent** for **strict JSON**, then parses it server‑side into
-typed records:
-
-```ts
-const PORTFOLIO_QUESTION =
-  'Return ONLY a JSON array (no prose, no markdown fences) of ALL past projects. ' +
-  'Each object must have exactly these keys: id, name, customer, industry, ' +
-  'contractValueUsd, costVariancePct, grossMarginPct, onTime, scheduleDelayDays, satisfaction. ' +
-  'Include EVERY project ... Use null for any value that is unknown. Output valid JSON only.';
-```
-
-`parseProjects()` is defensive — it slices from the first `[` to the last `]`, validates the
-array, and coerces each field (`num`/`str`/`bool`, `null` when missing).
-
-**Important — a data agent is not a rows API.** We get "data" by asking the agent's LLM to
-*answer in JSON*: it runs NL→SQL over the lakehouse, then formats the result as the JSON array we
-requested, which the function parses into typed rows. So this is an LLM returning JSON, not a
-deterministic query — expect occasional non-determinism (an incomplete row can be dropped unless
-the prompt pins it down) and ~20–30s latency. It keeps the whole app on **one proven path**
-(app → function → agent → lakehouse) with **no second connection type**. For fast, deterministic
-chart data in production, swap the agent call for a direct read of the SQL analytics endpoint via
-`ctx.Tokens.Sql` — same function shape.
-
-**Why not the Fabric Apps data-app-template visual components?** Those bind to a **semantic
-model** and its query model. This workspace had no semantic model set up, so — rather than build
-one — the app reads from the already-running **data agent** as above and renders custom SVG
-charts ([`Charts.tsx`](../packages/frontend/src/Charts.tsx)).
-
----
-
-## 3. End‑to‑end type safety (and one gotcha)
-
-`packages/functions/src/types.ts` exports `AppFunctionsSchema` — a **generated** contract that
-mirrors every `udf.func()` signature. The frontend's Rayfin client is typed by it, so
-`client.functions.getPortfolio.invoke()` is checked at compile time; a renamed function or
-changed shape surfaces as a type error at the call site.
-
-- **Don't hand‑edit `types.ts`** — `rayfin dev` / `rayfin up` regenerate it. `npm run
-  validate:functions` fails the build if the authored signatures and the generated schema drift,
-  or if the frontend casts around the client to hide a stale contract.
-- **Gotcha worth knowing:** the generator's canonical form orders union members with `null`
-  first (`null | number`) and expands `boolean | null` to `null | false | true`. If you ever
-  reconcile the file by hand, match that ordering — otherwise `validate:functions` reports it as
-  stale even though the types are equivalent.
-
----
-
-## 4. The frontend: typed calls, zero chart dependencies
-
-- **Invocation** (`packages/frontend/src/Dashboard.tsx`, `Chat.tsx`): one line, fully typed,
-  with a generous timeout because the agent can take ~20–30s.
-
-  ```ts
-  const { projects } = await client.functions.getPortfolio.invoke(undefined, { timeoutMs: 240_000 });
-  ```
-
-- **Charts are hand‑rolled SVG/CSS** (`Charts.tsx`): gauge, donut, bubble scatter, heatmap — no
-  charting library, so nothing to theme, secure, or keep up to date. The heatmap normalizes each
-  column independently and colours cells on a red→amber→green scale.
-- **Everything is derived client‑side from one fetch.** The **Industry** and **Include
-  incomplete** filters produce a `filtered` array via `useMemo`; KPIs, charts, the heatmap and
-  the table all recompute from it. The **Key insights** carousel (`Insights.tsx`) computes
-  narrative insights (on‑time margin advantage, biggest overrun, longest slip, …) from the same
-  array and auto‑rotates.
+- **Functions:** `packages/functions/src/types.ts` exports `AppFunctionsSchema` — a **generated**
+  contract mirroring every `udf.func()` signature, so `client.functions.askProjectAgent.invoke()`
+  is checked at compile time. **Don't hand‑edit it**; `rayfin dev` / `rayfin up` regenerate it and
+  `npm run validate:functions` fails the build if the authored signatures and the generated schema
+  drift. *(Gotcha: the generator orders union members with `null` first and expands `boolean | null`
+  to `null | false | true` — match that if you ever reconcile by hand.)*
+- **Connector:** `rayfin connector add` generates `rayfin/connectors/projectmodel/schema.ts` and
+  wires `packages/frontend/src/lib/connectors.ts` (`AppConnectorsSchema` + the `fabricSemanticModel()`
+  runtime). `useSemanticModelQuery({ connection: 'projectmodel', ... })` is typed against it.
 
 ---
 
@@ -123,17 +153,26 @@ changed shape surfaces as a type error at the call site.
 
 ```yaml
 services:
+  functions:
+    enabled: true
+    path: packages/functions
+    auth: { type: application }                  # Ask-tab Functions run as the app identity
   auth:
     enabled: true
-    fabric: { enabled: true, externalEntraExchange: true }   # Entra-based sign-in + token exchange
+    fabric: { enabled: true, externalEntraExchange: true }  # Entra sign-in + token exchange
   staticHosting:
     path: packages/frontend
-    assetAccess: protected                                    # private app; users must sign in
-  functions:
-    path: packages/functions
-    auth: { type: application }                               # Functions run as the app identity
+    folder: dist
+    assetAccess: protected                       # private app; users must sign in
   data:
-    enabled: false                                            # no app-owned SQL DB in this sample
+    enabled: false                               # no app-owned SQL DB in this sample
+
+connectors:
+  - name: projectmodel
+    type: fabric-semanticmodel
+    config: { workspaceId: <ws>, itemId: <semantic-model-item-id> }
+    auth: { type: delegated }                    # Overview queries the model as the signed-in user
+    operations: [ { name: executeQuery } ]       # read-only DAX
 ```
 
 Flip `data.enabled` on (via `npm run pack:add -- data-modeling`) and the **same app** gains a
@@ -144,16 +183,23 @@ to "transactional app."
 
 ## 6. The guardrail, in code
 
-Every data path is read‑only by construction: the Functions only **call the agent** (which only
-*queries* the lakehouse). There is no write path to any existing Fabric artifact anywhere in the
-app — a property worth preserving if you extend it.
+Every data path is read‑only by construction: the connector exposes only `executeQuery`
+(read DAX), and the Functions only **call the agent** (which only *queries* the lakehouse). There
+is no write path to any existing Fabric artifact anywhere in the app — a property worth preserving
+if you extend it. (Standing up the semantic model added **relationships and measures** to it, a
+modeling layer that keeps no copy of the lakehouse rows.)
 
 ---
 
 ### TL;DR of the design
 
-- **One data path, no second stack:** app → typed Function → data agent (MCP) → lakehouse.
-- **App identity, not a user secret or a managed identity:** `ctx.Tokens.Fabric`, server‑side only.
-- **The agent powers both tabs:** the dashboard asks it for JSON; the Ask tab asks it in prose.
-- **Typed end‑to‑end:** generated `AppFunctionsSchema` keeps the browser and the backend honest.
-- **Read‑only now, extensible later:** enable `data` to add transactions/RDBMS without changing the shape.
+- **Right tool per job, not one path for both:** Overview → semantic model (DAX, deterministic);
+  Ask → data agent (MCP, free‑form NL).
+- **Data‑bound template visuals:** `KpiCard` / `VegaVisual` / `DataGrid` give tooltips, formatting
+  and interaction for free — no charting library, no hand‑rolled SVG.
+- **Two auth modes, both Entra:** the connector queries the model as the **signed‑in user**
+  (delegated); the Ask function calls the agent as the **app identity** (server‑side only).
+- **Typed end‑to‑end:** generated `AppFunctionsSchema` and the connector schema keep the browser
+  and the backend honest.
+- **Read‑only now, extensible later:** enable `data` to add transactions/RDBMS without changing the
+  shape.
