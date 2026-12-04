@@ -14,6 +14,19 @@ grow into a full transactional application — all inside Fabric.
 
 ---
 
+## Watch the demo
+
+A ~3‑minute walkthrough — from the Fabric workspace into the lake, the **data agent**
+(natural language → SQL, with the generated SQL shown), the **Direct Lake** semantic model,
+and the running app (**Overview** dashboard + **Ask**):
+
+[![Project Insights — a Microsoft Fabric App · watch the 3‑minute demo](docs/demo-thumbnail.jpg)](https://youtu.be/Go_53rVxga8)
+
+- ▶️ **Video:** <https://youtu.be/Go_53rVxga8>
+- 📝 **Companion write‑up:** [Read it on LinkedIn](https://www.linkedin.com/posts/ssrikantan_microsoftfabric-onelake-powerbi-ugcPost-7534530906469076992-qlut)
+
+---
+
 ## The scenario
 
 An engineering firm keeps its **past‑project portfolio** in a Fabric lakehouse
